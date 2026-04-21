@@ -1,5 +1,7 @@
 package grpcclientapp;
 
+import com.google.cloud.storage.Storage;
+import com.google.cloud.storage.StorageOptions;
 import com.google.protobuf.Empty;
 import forum.ExistingTopics;
 import forum.ForumGrpc;
@@ -9,6 +11,8 @@ import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
+import com.google.auth.oauth2.GoogleCredentials;
+import java.io.FileInputStream;
 
 import java.util.Scanner;
 import java.util.concurrent.TimeUnit;
@@ -18,6 +22,7 @@ public class ForumClient {
     private final ForumGrpc.ForumBlockingStub blockingStub;
     private final ForumGrpc.ForumStub asyncStub;
     private final String username;
+    private final StorageOperations storageOper;
 
     //Constructor: sets up the connection when we create a new ForumClient
     public ForumClient(String host, int port, String username) {
@@ -25,6 +30,9 @@ public class ForumClient {
         this.channel = ManagedChannelBuilder.forAddress(host, port).usePlaintext().build();
         this.blockingStub = ForumGrpc.newBlockingStub(channel);
         this.asyncStub = ForumGrpc.newStub(channel);
+
+        Storage storage = StorageOptions.getDefaultInstance().getService();
+        this.storageOper = new StorageOperations(storage);
     }
 
     //safely closes the network connection
@@ -53,8 +61,19 @@ public class ForumClient {
         asyncStub.topicSubscribe(subReq, new StreamObserver<ForumMessage>() {
             @Override
             public void onNext(ForumMessage value) {
-                System.out.println("\n[NEW MESSAGE in " + value.getTopicName() + "] "
-                        + value.getFromUser() + ": " + value.getTxtMsg());
+                String msg = value.getTxtMsg();
+                System.out.println("\n[" + value.getTopicName() + "] " + value.getFromUser() + ": " + msg);
+
+                if (msg.contains(";")) {
+                    String[] parts = msg.split(";");
+                    if (parts.length == 3) {
+                        String bucket = parts[1].trim();
+                        String blob = parts[2].trim();
+                        System.out.println("Auto-downloading " + blob + " from " + bucket + "...");
+
+                        ForumClient.this.storageOper.downloadFileAutomatically(bucket, blob);
+                    }
+                }
             }
 
             @Override
@@ -104,7 +123,7 @@ public class ForumClient {
         String username = scanner.nextLine();
 
         //create the client object using constructor
-        ForumClient client = new ForumClient("35.223.99.175", 8000, username);
+        ForumClient client = new ForumClient("localhost", 8000, username);
 
         boolean running = true;
         while (running) {
@@ -130,7 +149,30 @@ public class ForumClient {
                     System.out.print("Enter topic name: ");
                     String pubTopic = scanner.nextLine();
                     System.out.print("Enter your message: ");
-                    client.publish(pubTopic, scanner.nextLine());
+                    String msgText = scanner.nextLine();
+
+                    System.out.print("Do you want to attach a file to this message? (y/n): ");
+                    if (scanner.nextLine().equalsIgnoreCase("y")) {
+                        try {
+                            System.out.println("Uploading Attachment");
+                            //trigger Storage tools
+                            client.storageOper.uploadBlobToBucket();
+                            System.out.println("Making Attachment Public");
+                            client.storageOper.makeBlobPublic();
+
+                            System.out.print("Confirm the bucket name you just used: ");
+                            String bucketName = scanner.nextLine();
+                            System.out.print("Confirm the blob name you just used: ");
+                            String blobName = scanner.nextLine();
+
+                            msgText = msgText + "; " + bucketName + "; " + blobName;
+                        } catch (Exception e) {
+                            System.out.println("Error during file upload: " + e.getMessage());
+                        }
+                    }
+
+                    //send the final message to the server
+                    client.publish(pubTopic, msgText);
                     break;
                 case "4":
                     System.out.print("Enter topic name to unsubscribe from: ");
